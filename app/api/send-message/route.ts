@@ -8,6 +8,8 @@ import { isRequestBodyTooLarge, sanitizeLocation, validateLocation } from '@/lib
 import { DEFAULT_RADIUS_MILES, GEOHASH_PRECISION_MESSAGE } from '@/lib/constants/app';
 import { MESSAGE_EXPIRATION_MS, TIMESTAMP_TOLERANCE_MS } from '@/lib/constants/time';
 import { validateOrigin } from '@/lib/middleware/auth';
+import { verifyTurnstile } from '@/lib/middleware/turnstile';
+import { TURNSTILE_ACTION_REPORT } from '@/lib/constants/turnstile';
 import { checkAndApplyRateLimit, RATE_LIMITS } from '@/lib/middleware/rate-limit-upstash';
 import { logger } from '@/lib/utils/logger';
 
@@ -31,7 +33,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const body = await request.json();
-    const { sightingType, location: rawLocation, timestamp } = body;
+    const { sightingType, location: rawLocation, timestamp, turnstileToken } = body;
 
     if (!validateLocation(rawLocation)) {
       return NextResponse.json(
@@ -63,6 +65,11 @@ export async function POST(request: NextRequest) {
         );
       }
     }
+
+    // Checked after the cheap validations, so a malformed request does not
+    // use up the reporter's single-use token
+    const verificationError = await verifyTurnstile(request, turnstileToken, TURNSTILE_ACTION_REPORT);
+    if (verificationError) return verificationError;
 
     // Keep only the coordinates: nothing else from the client is stored or sent on
     const location = sanitizeLocation(rawLocation);

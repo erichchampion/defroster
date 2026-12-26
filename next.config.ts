@@ -12,6 +12,7 @@ const scriptSources = [
   "'unsafe-inline'",
   ...(isDevelopment ? ["'unsafe-eval'"] : []),
   'https://www.gstatic.com',
+  'https://challenges.cloudflare.com', // Turnstile
   ...(isVercelPreview ? ['https://vercel.live'] : []),
 ];
 
@@ -81,6 +82,7 @@ const nextConfig: NextConfig = {
               "font-src 'self' data:",
               "connect-src 'self' https://*.firebaseio.com https://*.googleapis.com https://fcm.googleapis.com wss://*.firebaseio.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com",
               "worker-src 'self' blob:",
+              "frame-src https://challenges.cloudflare.com",
               "frame-ancestors 'none'",
               "base-uri 'self'",
               "form-action 'self'",

@@ -270,7 +270,8 @@ export function useMessaging() {
 
   const sendMessage = useCallback(async (
     sightingType: 'ICE' | 'Army' | 'Police',
-    location: GeoLocation
+    location: GeoLocation,
+    turnstileToken?: string | null
   ) => {
     try {
       const response = await fetch('/api/send-message', {
@@ -282,6 +283,7 @@ export function useMessaging() {
           sightingType,
           location,
           timestamp: Date.now(),
+          turnstileToken: turnstileToken ?? undefined,
         }),
       });
 

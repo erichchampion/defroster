@@ -37,6 +37,12 @@ jest.mock('@/lib/middleware/rate-limit-upstash', () => ({
   },
 }));
 
+const mockVerifyTurnstile = jest.fn();
+
+jest.mock('@/lib/middleware/turnstile', () => ({
+  verifyTurnstile: (...args: unknown[]) => mockVerifyTurnstile(...args),
+}));
+
 jest.mock('@/lib/middleware/auth', () => ({
   validateOrigin: jest.fn(() => null), // Return null means valid origin
 }));
@@ -87,6 +93,7 @@ describe('POST /api/send-message', () => {
     // Reset mock implementations
     mockSaveMessage.mockResolvedValue('message_123');
     mockGetDevicesInRadius.mockResolvedValue([]);
+    mockVerifyTurnstile.mockResolvedValue(null);
     mockRecordNotifications.mockResolvedValue(undefined);
     mockRemoveDevices.mockResolvedValue(undefined);
     mockSendEachForMulticast.mockImplementation(async ({ tokens }: { tokens: string[] }) => ({
@@ -120,6 +127,39 @@ describe('POST /api/send-message', () => {
 
       expect(response.status).toBe(400);
       expect(data.error).toBe('Valid sighting type is required (ICE, Army, or Police)');
+    });
+  });
+
+  describe('Verification', () => {
+    it('should verify the token for the report action', async () => {
+      const request = createMockRequest({
+        sightingType: 'ICE',
+        location: { latitude: 37.7849, longitude: -122.4294 },
+        turnstileToken: 'token-from-widget',
+      });
+
+      await POST(request);
+
+      expect(mockVerifyTurnstile).toHaveBeenCalledWith(request, 'token-from-widget', 'report-sighting');
+    });
+
+    it('should not save or notify when verification fails', async () => {
+      mockVerifyTurnstile.mockResolvedValue({ status: 403, json: async () => ({ error: 'Verification failed' }) });
+
+      const response = await POST(createMockRequest({
+        sightingType: 'ICE',
+        location: { latitude: 37.7849, longitude: -122.4294 },
+      }));
+
+      expect(response.status).toBe(403);
+      expect(mockSaveMessage).not.toHaveBeenCalled();
+      expect(mockGetDevicesInRadius).not.toHaveBeenCalled();
+    });
+
+    it('should not spend a token on a malformed request', async () => {
+      await POST(createMockRequest({ sightingType: 'INVALID', location: { latitude: 1, longitude: 1 } }));
+
+      expect(mockVerifyTurnstile).not.toHaveBeenCalled();
     });
   });
 

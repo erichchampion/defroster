@@ -79,6 +79,8 @@
     "locLabel": "Your location (blurred to the block)",
     "send": "Send anonymous alert",
     "sending": "Sending…",
+    "sendFailed": "The alert could not be sent. Please try again.",
+    "verifyFailed": "We could not verify this device. Check your connection and try again.",
     "doneTitle": "Alert sent",
     "doneSub": "Neighbors within 5 miles have been notified. Thank you for looking out.",
     "doneClose": "Done",

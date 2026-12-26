@@ -43,7 +43,7 @@ export const COORDINATE_DECIMALS = 5;
 // Request and response bounds
 export const MAX_RADIUS_MILES = 25; // Largest radius a client may query
 export const MAX_MESSAGES_PER_RESPONSE = 500; // Newest messages win when an area has more
-export const MAX_REQUEST_BODY_BYTES = 2048; // Every API body is a few short fields
+export const MAX_REQUEST_BODY_BYTES = 4096; // A few short fields plus a verification token of up to 2048 characters
 export const MAX_DEVICES_PER_QUERY = 5000; // Per geohash range, bounds the cost of one sighting
 
 // Service limits

@@ -160,11 +160,16 @@ export default function Home() {
   // Handle sending messages
   const handleSendMessage = async (
     sightingType: SightingType,
-    sightingLocation: GeoLocation
+    sightingLocation: GeoLocation,
+    turnstileToken: string | null
   ) => {
     if (!location) return;
 
-    await sendMessage(sightingType, sightingLocation);
+    const result = await sendMessage(sightingType, sightingLocation, turnstileToken);
+    if (!result) {
+      // Let the report sheet show the failure instead of a success screen
+      throw new Error(t.report.sendFailed);
+    }
 
     // Refresh messages
     await getMessages(location);

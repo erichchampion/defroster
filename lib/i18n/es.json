@@ -79,6 +79,8 @@
     "locLabel": "Tu ubicación (difuminada a la cuadra)",
     "send": "Enviar alerta anónima",
     "sending": "Enviando…",
+    "sendFailed": "No se pudo enviar la alerta. Inténtalo de nuevo.",
+    "verifyFailed": "No pudimos verificar este dispositivo. Revisa tu conexión e inténtalo de nuevo.",
     "doneTitle": "Alerta enviada",
     "doneSub": "Se notificó a los vecinos en un radio de 5 millas. Gracias por cuidar a tu comunidad.",
     "doneClose": "Listo",

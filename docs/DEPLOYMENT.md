@@ -90,6 +90,26 @@ UPSTASH_REDIS_REST_TOKEN=AYg...
 - ⚠️ `NEXT_PUBLIC_BASE_URL` must exactly match your production domain
 - ⚠️ `CRON_SECRET` should be at least 32 characters
 
+#### Cloudflare Turnstile
+
+`/api/send-message` only accepts a report that carries a valid Turnstile token,
+so scripts cannot post sightings. Turnstile's Free plan covers unlimited
+verifications and needs no other Cloudflare service.
+
+1. Create a widget (mode: Invisible) in the Cloudflare dashboard under
+   **Turnstile**, for your domain plus `localhost` and `127.0.0.1`.
+2. Set these variables in Vercel:
+
+| Variable | Value |
+| --- | --- |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | The widget's site key |
+| `TURNSTILE_SECRET` | The widget's secret key (store as Sensitive) |
+| `TURNSTILE_HOSTNAMES` | Hostnames this environment serves, comma-separated. Production must not include `localhost`. |
+
+In production a missing secret, an unreachable verification service or a
+failed check all reject the report. The widget loads a script from
+`challenges.cloudflare.com` when the report sheet opens.
+
 ### Step 4: Deploy to Vercel
 
 **Option A: GitHub Integration (Recommended)**

@@ -1,8 +1,17 @@
 import { geohashQueryBounds, distanceBetween, geohashForLocation } from 'geofire-common';
+import type { DocumentReference } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebase/admin';
 import { IDataService } from '@/lib/abstractions/data-service';
 import { Message, UserDevice, GeoLocation, NotificationRecord } from '@/lib/types/message';
-import { MESSAGES_COLLECTION, DEVICES_COLLECTION, NOTIFICATIONS_COLLECTION, GEOHASH_PRECISION_DEVICE } from '@/lib/constants/app';
+import {
+  MESSAGES_COLLECTION,
+  DEVICES_COLLECTION,
+  NOTIFICATIONS_COLLECTION,
+  GEOHASH_PRECISION_DEVICE,
+  FIRESTORE_BATCH_LIMIT,
+  MAX_DEVICES_PER_QUERY,
+} from '@/lib/constants/app';
+import { chunk } from '@/lib/utils/chunk';
 import { MILES_TO_KM, KM_TO_MILES } from '@/lib/constants/conversions';
 import { NOTIFICATION_RECORD_RETENTION_MS } from '@/lib/constants/time';
 
@@ -59,10 +68,15 @@ export class FirestoreAdminDataService implements IDataService {
     // Collect all the query results together into a single list
     const snapshots = await Promise.all(promises);
     const matchingDocs: Message[] = [];
+    const now = Date.now();
 
     for (const snap of snapshots) {
       for (const doc of snap.docs) {
         const data = doc.data();
+
+        // Expired sightings may still be stored until the next cleanup run
+        if (data.expiresAt.toMillis() <= now) continue;
+
         const lat = data.location.latitude;
         const lng = data.location.longitude;
 
@@ -97,13 +111,21 @@ export class FirestoreAdminDataService implements IDataService {
       .where('expiresAt', '<=', now)
       .get();
 
-    const batch = adminDb.batch();
-    snapshot.docs.forEach((doc) => {
-      batch.delete(doc.ref);
-    });
-
-    await batch.commit();
+    await this.deleteInBatches(snapshot.docs.map((doc) => doc.ref));
     return snapshot.size;
+  }
+
+  /** Deletes documents in batches Firestore accepts */
+  private async deleteInBatches(refs: DocumentReference[]): Promise<void> {
+    if (!adminDb) {
+      throw new Error('Firebase Admin SDK not initialized');
+    }
+
+    for (const group of chunk(refs, FIRESTORE_BATCH_LIMIT)) {
+      const batch = adminDb.batch();
+      group.forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
   }
 
   async registerDevice(device: UserDevice): Promise<void> {
@@ -138,16 +160,22 @@ export class FirestoreAdminDataService implements IDataService {
       const q = adminDb
         .collection(DEVICES_COLLECTION)
         .where('geohash', '>=', bound[0].substring(0, GEOHASH_PRECISION_DEVICE))
-        .where('geohash', '<=', bound[1].substring(0, GEOHASH_PRECISION_DEVICE) + '~');
+        .where('geohash', '<=', bound[1].substring(0, GEOHASH_PRECISION_DEVICE) + '~')
+        .limit(MAX_DEVICES_PER_QUERY);
       promises.push(q.get());
     }
 
     const snapshots = await Promise.all(promises);
     const matchingDevices: UserDevice[] = [];
+    const seenDeviceIds = new Set<string>();
 
     for (const snap of snapshots) {
       for (const doc of snap.docs) {
         const data = doc.data();
+
+        // Truncated geohash ranges can overlap, so a device may match twice
+        if (seenDeviceIds.has(data.deviceId)) continue;
+        seenDeviceIds.add(data.deviceId);
 
         matchingDevices.push({
           deviceId: data.deviceId,
@@ -184,6 +212,31 @@ export class FirestoreAdminDataService implements IDataService {
     await adminDb.collection(DEVICES_COLLECTION).doc(deviceId).delete();
   }
 
+  async removeDevices(deviceIds: string[]): Promise<void> {
+    if (!adminDb) {
+      throw new Error('Firebase Admin SDK not initialized');
+    }
+
+    const devices = adminDb.collection(DEVICES_COLLECTION);
+    await this.deleteInBatches(deviceIds.map((deviceId) => devices.doc(deviceId)));
+  }
+
+  async removeDeviceIfTokenMatches(deviceId: string, token: string): Promise<boolean> {
+    if (!adminDb) {
+      throw new Error('Firebase Admin SDK not initialized');
+    }
+
+    const ref = adminDb.collection(DEVICES_COLLECTION).doc(deviceId);
+    const doc = await ref.get();
+
+    if (!doc.exists || doc.data()?.token !== token) {
+      return false;
+    }
+
+    await ref.delete();
+    return true;
+  }
+
   async recordNotification(messageId: string, deviceId: string): Promise<void> {
     if (!adminDb) {
       throw new Error('Firebase Admin SDK not initialized');
@@ -204,6 +257,29 @@ export class FirestoreAdminDataService implements IDataService {
       sentAt: new Date(notificationRecord.sentAt),
       expiresAt: new Date(notificationRecord.expiresAt),
     });
+  }
+
+  async recordNotifications(messageId: string, deviceIds: string[]): Promise<void> {
+    if (!adminDb) {
+      throw new Error('Firebase Admin SDK not initialized');
+    }
+
+    const sentAt = new Date();
+    const expiresAt = new Date(sentAt.getTime() + NOTIFICATION_RECORD_RETENTION_MS);
+    const notifications = adminDb.collection(NOTIFICATIONS_COLLECTION);
+
+    for (const group of chunk(deviceIds, FIRESTORE_BATCH_LIMIT)) {
+      const batch = adminDb.batch();
+      group.forEach((deviceId) => {
+        batch.set(notifications.doc(`${messageId}_${deviceId}`), {
+          messageId,
+          deviceId,
+          sentAt,
+          expiresAt,
+        });
+      });
+      await batch.commit();
+    }
   }
 
   async wasDeviceNotified(messageId: string, deviceId: string): Promise<boolean> {
@@ -274,16 +350,7 @@ export class FirestoreAdminDataService implements IDataService {
       .where('expiresAt', '<=', now)
       .get();
 
-    if (snapshot.empty) {
-      return 0;
-    }
-
-    const batch = adminDb.batch();
-    snapshot.docs.forEach((doc) => {
-      batch.delete(doc.ref);
-    });
-
-    await batch.commit();
+    await this.deleteInBatches(snapshot.docs.map((doc) => doc.ref));
     return snapshot.size;
   }
 }

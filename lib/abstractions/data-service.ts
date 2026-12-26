@@ -52,9 +52,25 @@ export interface IDataService {
   removeDevice(deviceId: string): Promise<void>;
 
   /**
+   * Remove several devices (for example ones whose push token is no longer valid)
+   */
+  removeDevices(deviceIds: string[]): Promise<void>;
+
+  /**
+   * Remove a device only when the caller holds its push token.
+   * Returns true when a device was removed.
+   */
+  removeDeviceIfTokenMatches(deviceId: string, token: string): Promise<boolean>;
+
+  /**
    * Record that a notification was sent to a device for a message
    */
   recordNotification(messageId: string, deviceId: string): Promise<void>;
+
+  /**
+   * Record that a notification was sent to several devices for a message
+   */
+  recordNotifications(messageId: string, deviceIds: string[]): Promise<void>;
 
   /**
    * Check if a device has already been notified for a message

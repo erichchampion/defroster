@@ -95,7 +95,7 @@ Defroster is a Progressive Web Application (PWA) built with a **privacy-first**,
 - **State**: React Context API + Custom Hooks
 
 #### Backend
-- **Runtime**: Next.js API Routes (Node.js 20+)
+- **Runtime**: Next.js API Routes (Node.js 22+)
 - **Database**: Firebase Firestore
 - **Push Notifications**: Firebase Cloud Messaging
 - **Geospatial**: geofire-common
@@ -121,7 +121,7 @@ Defroster is a Progressive Web Application (PWA) built with a **privacy-first**,
 **Implementation**:
 - No user authentication or accounts
 - Anonymous device IDs (UUID v4) instead of user identifiers
-- Location randomized to 7-character geohash (~76m precision)
+- Device location reduced on the device to a 5-character geohash cell (~5km); sightings use 7 characters (~150m)
 - No sender location tracking (only sighting location)
 - Auto-deletion: 1 hour server-side, 1 week client-side
 - No analytics or tracking scripts
@@ -752,7 +752,7 @@ interface UseMessagingReturn {
   requestPermission: () => Promise<string | null>;
   registerDevice: (location: GeoLocation, fcmToken?: string, devId?: string) => Promise<boolean>;
   updateDeviceLocation: (newLocation: GeoLocation) => Promise<boolean>;
-  sendMessage: (sightingType: SightingType, location: GeoLocation, senderLocation: GeoLocation) => Promise<any>;
+  sendMessage: (sightingType: SightingType, location: GeoLocation) => Promise<any>;
   getMessages: (location: GeoLocation) => Promise<Message[]>;
   setupMessageListener: () => () => void;
   clearLocalStorage: () => Promise<void>;
@@ -862,7 +862,7 @@ interface Message {
 interface UserDevice {
   deviceId: string;        // UUID v4 (not FCM token!)
   token: string;           // FCM token (for notifications only)
-  geohash: string;         // Device location (7-char)
+  geohash: string;         // Device cell (5-char, ~5km)
   updatedAt: number;       // Last update time
 }
 ```
@@ -1035,7 +1035,7 @@ let redis: Redis | null = null;
 
 function getRedisClient(): Redis | null {
   if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) {
-    console.warn('⚠️  Upstash Redis not configured - rate limiting will be disabled');
+    console.warn('⚠️  Upstash Redis not configured - using per-instance in-memory rate limiting');
     return null;
   }
 
@@ -1183,9 +1183,9 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Messages: Public read, server-write only
+    // Messages: No client access, read through the API only
     match /messages/{messageId} {
-      allow read: if true;  // Anyone can read messages
+      allow read: if false; // Clients read through the API only
       allow write: if false; // Only Admin SDK can write
     }
 
@@ -2350,7 +2350,8 @@ export const GEOLOCATION_OPTIONS: PositionOptions = {
 ```typescript
 export const MILES_TO_KM = 1.60934;
 export const KM_TO_MILES = 0.621371;
-export const GEOHASH_PRECISION_DEVICE = 7;  // ~76m precision
+export const GEOHASH_PRECISION_MESSAGE = 7; // ~150m cells for sightings
+export const GEOHASH_PRECISION_DEVICE = 5;  // ~5km cells for devices
 export const GEOHASH_PRECISION_AREA = 5;    // ~5km precision
 export const DEFAULT_RADIUS_MILES = 5;
 ```

@@ -53,8 +53,6 @@ const messaging = firebase.messaging();
 
 // Handle background messages
 messaging.onBackgroundMessage((payload) => {
-  console.log('Received background message:', payload);
-
   const sightingType = payload.data.sightingType || 'Unknown';
   const notificationTitle = \`\${sightingType} Sighting Nearby\`;
   const notificationBody = \`A \${sightingType} sighting has been reported within 5 miles of your location\`;
@@ -73,8 +71,6 @@ messaging.onBackgroundMessage((payload) => {
 
 // Handle notification clicks
 self.addEventListener('notificationclick', (event) => {
-  console.log('Notification clicked:', event);
-
   event.notification.close();
 
   // Open the app or focus the existing window

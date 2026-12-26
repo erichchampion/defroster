@@ -1,5 +1,4 @@
 import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
-import { getFirestore, Firestore } from 'firebase/firestore';
 import { getMessaging, Messaging, isSupported } from 'firebase/messaging';
 
 const firebaseConfig = {
@@ -13,7 +12,6 @@ const firebaseConfig = {
 };
 
 let app: FirebaseApp | undefined;
-let db: Firestore | undefined;
 let messaging: Messaging | null = null;
 let messagingInitPromise: Promise<Messaging | null> | null = null;
 
@@ -24,9 +22,6 @@ if (typeof window !== 'undefined') {
   } else {
     app = getApps()[0];
   }
-
-  // Initialize Firestore
-  db = getFirestore(app);
 }
 
 // Initialize Firebase Cloud Messaging (only in browser)
@@ -65,12 +60,4 @@ export async function getMessagingInstance(): Promise<Messaging | null> {
 }
 
 // Export with type guards for SSR safety
-export { app, db, messaging };
-
-// Helper to ensure db is initialized
-export function getDb(): Firestore {
-  if (!db) {
-    throw new Error('Firestore not initialized. This should only be called on the client.');
-  }
-  return db;
-}
+export { app, messaging };

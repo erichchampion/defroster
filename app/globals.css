@@ -313,6 +313,8 @@ button { font-family: inherit; }
 .footer-brand { display: inline-flex; align-items: center; gap: 8px; }
 .footer-priv { color: var(--ink-2); font-weight: 600; }
 .footer-link { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; color: var(--ink-2); font-weight: 700; }
+.footer-erase { display: inline-flex; align-items: center; background: none; border: 0; padding: 0; font: inherit; color: var(--ink-2); font-weight: 700; text-decoration: underline; cursor: pointer; }
+.footer-erase:disabled { opacity: .55; cursor: default; }
 .footer-disc { margin-top: var(--s4); color: var(--ink-3); font-size: calc(var(--t-sm) * var(--text-scale)); }
 
 /* ============================================================

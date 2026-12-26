@@ -16,7 +16,7 @@ Defroster's production deployment includes:
 
 ## Prerequisites
 
-1. **Node.js 20+** and npm
+1. **Node.js 22+** and npm
 2. **Vercel Account** - https://vercel.com (free tier available)
 3. **Firebase Project** - https://console.firebase.google.com
    - Firestore database created
@@ -90,6 +90,26 @@ UPSTASH_REDIS_REST_TOKEN=AYg...
 - ⚠️ `NEXT_PUBLIC_BASE_URL` must exactly match your production domain
 - ⚠️ `CRON_SECRET` should be at least 32 characters
 
+#### Cloudflare Turnstile
+
+`/api/send-message` only accepts a report that carries a valid Turnstile token,
+so scripts cannot post sightings. Turnstile's Free plan covers unlimited
+verifications and needs no other Cloudflare service.
+
+1. Create a widget (mode: Invisible) in the Cloudflare dashboard under
+   **Turnstile**, for your domain plus `localhost` and `127.0.0.1`.
+2. Set these variables in Vercel:
+
+| Variable | Value |
+| --- | --- |
+| `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | The widget's site key |
+| `TURNSTILE_SECRET` | The widget's secret key (store as Sensitive) |
+| `TURNSTILE_HOSTNAMES` | Hostnames this environment serves, comma-separated. Production must not include `localhost`. |
+
+In production a missing secret, an unreachable verification service or a
+failed check all reject the report. The widget loads a script from
+`challenges.cloudflare.com` when the report sheet opens.
+
 ### Step 4: Deploy to Vercel
 
 **Option A: GitHub Integration (Recommended)**
@@ -142,9 +162,12 @@ firebase deploy --only firestore:rules
 ```
 
 This deploys the `firestore.rules` file which enforces:
-- ✅ Messages: Public read, server-write only
+- ✅ Messages: No client access (read through the API only)
 - ✅ Devices: No client access (Admin SDK only)
 - ✅ Notifications: No client access
+
+The rules deny all client access: browsers reach Firestore only through the
+API routes. Changes to `firestore.rules` take effect only after this deploy.
 
 ### Step 7: Deploy Firestore Indexes
 
@@ -152,6 +175,20 @@ Create composite indexes for efficient queries:
 
 ```bash
 firebase deploy --only firestore:indexes
+```
+
+This also turns on Firestore TTL policies: `firestore.indexes.json` marks the
+`expiresAt` field of `messages` and `notifications` with `"ttl": true`.
+Firestore then deletes expired documents by itself, usually within 24 hours of
+expiry, so retention no longer depends on the cron job or the Cloud Functions
+running. The API still filters out expired documents that have not been
+deleted yet.
+
+The same can be done without the Firebase CLI:
+
+```bash
+gcloud firestore fields ttls update expiresAt --collection-group=messages --enable-ttl
+gcloud firestore fields ttls update expiresAt --collection-group=notifications --enable-ttl
 ```
 
 **Note**: Index creation can take 5-10 minutes. Monitor progress in Firebase Console.

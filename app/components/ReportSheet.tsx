@@ -4,12 +4,14 @@ import { useEffect, useState } from 'react';
 import { GeoLocation, SightingType } from '@/lib/types/message';
 import { getSightingSigClass } from '@/lib/constants/colors';
 import { useI18n } from '@/lib/contexts/I18nContext';
+import { useTurnstile } from '@/app/hooks/useTurnstile';
+import { TURNSTILE_ACTION_REPORT } from '@/lib/constants/turnstile';
 import { Bell, Blur, Check, X } from './Icons';
 
 const TYPE_ORDER: SightingType[] = ['ICE', 'Army', 'Police'];
 
 interface ReportSheetProps {
-  onSendMessage: (sightingType: SightingType, location: GeoLocation) => Promise<void>;
+  onSendMessage: (sightingType: SightingType, location: GeoLocation, turnstileToken: string | null) => Promise<void>;
   currentLocation: GeoLocation;
   onClose: () => void;
 }
@@ -22,6 +24,7 @@ export default function ReportSheet({ onSendMessage, currentLocation, onClose }:
   const [type, setType] = useState<SightingType>('ICE');
   const [phase, setPhase] = useState<Phase>('pick');
   const [error, setError] = useState<string | null>(null);
+  const { containerRef: turnstileRef, getToken, reset: resetTurnstile } = useTurnstile(TURNSTILE_ACTION_REPORT);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -34,12 +37,24 @@ export default function ReportSheet({ onSendMessage, currentLocation, onClose }:
   const send = async () => {
     setPhase('sending');
     setError(null);
+    let turnstileToken: string | null;
     try {
-      await onSendMessage(type, currentLocation);
+      turnstileToken = await getToken();
+    } catch {
+      setError(r.verifyFailed);
+      setPhase('pick');
+      resetTurnstile();
+      return;
+    }
+
+    try {
+      await onSendMessage(type, currentLocation, turnstileToken);
       setPhase('done');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send');
+      setError(err instanceof Error ? err.message : r.sendFailed);
       setPhase('pick');
+      // A token works once: get a fresh one before the next attempt
+      resetTurnstile();
     }
   };
 
@@ -51,6 +66,8 @@ export default function ReportSheet({ onSendMessage, currentLocation, onClose }:
       }}
     >
       <div className="sheet" role="dialog" aria-modal="true" aria-label={r.title}>
+        {/* Invisible Turnstile widget: renders nothing, issues the verification token */}
+        <div ref={turnstileRef} />
         {phase !== 'done' ? (
           <>
             <div className="sheet-grab" />

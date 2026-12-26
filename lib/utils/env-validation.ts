@@ -54,7 +54,7 @@ export function validateEnvironment(): EnvValidationResult {
   if (process.env.NODE_ENV === 'production') {
     for (const [key, value] of Object.entries(productionVars)) {
       if (!value) {
-        warnings.push(`Missing production environment variable: ${key} (rate limiting will be disabled)`);
+        warnings.push(`Missing production environment variable: ${key} (rate limiting falls back to per-instance memory)`);
       }
     }
   }

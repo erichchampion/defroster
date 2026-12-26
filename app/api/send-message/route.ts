@@ -2,13 +2,19 @@ import { NextRequest, NextResponse } from 'next/server';
 import { geohashForLocation } from 'geofire-common';
 import { getDataService } from '@/lib/services/data-service-singleton';
 import { adminMessaging } from '@/lib/firebase/admin';
-import { Message } from '@/lib/types/message';
-import { validateLocation } from '@/lib/utils/validation';
-import { DEFAULT_RADIUS_MILES, GEOHASH_PRECISION_DEVICE } from '@/lib/constants/app';
+import { sendToDevices } from '@/lib/services/notification-sender';
+import { Message, SightingType } from '@/lib/types/message';
+import { isRequestBodyTooLarge, sanitizeLocation, validateLocation } from '@/lib/utils/validation';
+import { DEFAULT_RADIUS_MILES, GEOHASH_PRECISION_MESSAGE } from '@/lib/constants/app';
 import { MESSAGE_EXPIRATION_MS, TIMESTAMP_TOLERANCE_MS } from '@/lib/constants/time';
 import { validateOrigin } from '@/lib/middleware/auth';
+import { verifyTurnstile } from '@/lib/middleware/turnstile';
+import { TURNSTILE_ACTION_REPORT } from '@/lib/constants/turnstile';
 import { checkAndApplyRateLimit, RATE_LIMITS } from '@/lib/middleware/rate-limit-upstash';
 import { logger } from '@/lib/utils/logger';
+
+const SIGHTING_TYPES: readonly SightingType[] = ['ICE', 'Army', 'Police'];
+const LOG_CONTEXT = 'API:send-message';
 
 export async function POST(request: NextRequest) {
   // Get service instance inside function for better testability
@@ -21,11 +27,15 @@ export async function POST(request: NextRequest) {
   const rateLimitError = await checkAndApplyRateLimit(request, RATE_LIMITS.SEND_MESSAGE);
   if (rateLimitError) return rateLimitError;
 
+  if (isRequestBodyTooLarge(request)) {
+    return NextResponse.json({ error: 'Request body too large' }, { status: 413 });
+  }
+
   try {
     const body = await request.json();
-    const { sightingType, location, timestamp } = body;
+    const { sightingType, location: rawLocation, timestamp, turnstileToken } = body;
 
-    if (!validateLocation(location)) {
+    if (!validateLocation(rawLocation)) {
       return NextResponse.json(
         { error: 'Valid sighting location is required' },
         { status: 400 }
@@ -33,7 +43,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Validate sighting type
-    if (!sightingType || !['ICE', 'Army', 'Police'].includes(sightingType)) {
+    if (!SIGHTING_TYPES.includes(sightingType)) {
       return NextResponse.json(
         { error: 'Valid sighting type is required (ICE, Army, or Police)' },
         { status: 400 }
@@ -43,18 +53,31 @@ export async function POST(request: NextRequest) {
     // Validate timestamp (if provided, ensure it's within reasonable bounds)
     const serverTime = Date.now();
 
-    if (timestamp && Math.abs(timestamp - serverTime) > TIMESTAMP_TOLERANCE_MS) {
-      return NextResponse.json(
-        { error: 'Invalid timestamp: too far from server time' },
-        { status: 400 }
-      );
+    if (timestamp !== undefined && timestamp !== null) {
+      if (
+        typeof timestamp !== 'number' ||
+        !Number.isFinite(timestamp) ||
+        Math.abs(timestamp - serverTime) > TIMESTAMP_TOLERANCE_MS
+      ) {
+        return NextResponse.json(
+          { error: 'Invalid timestamp: too far from server time' },
+          { status: 400 }
+        );
+      }
     }
 
-    // Create message with geohash
+    // Checked after the cheap validations, so a malformed request does not
+    // use up the reporter's single-use token
+    const verificationError = await verifyTurnstile(request, turnstileToken, TURNSTILE_ACTION_REPORT);
+    if (verificationError) return verificationError;
+
+    // Keep only the coordinates: nothing else from the client is stored or sent on
+    const location = sanitizeLocation(rawLocation);
+
     const geohash = geohashForLocation([
       location.latitude,
       location.longitude,
-    ], GEOHASH_PRECISION_DEVICE);
+    ], GEOHASH_PRECISION_MESSAGE);
 
     // Always use server timestamp to prevent manipulation
     const now = serverTime;
@@ -76,49 +99,38 @@ export async function POST(request: NextRequest) {
 
     // Send notifications to nearby devices
     if (devices.length > 0 && adminMessaging) {
-      const tokens = devices.map((d) => d.token);
-
-      const notificationMessage = {
-        data: {
+      try {
+        const { notifiedDeviceIds, deadDeviceIds } = await sendToDevices(adminMessaging, devices, {
           id: messageId,
           sightingType,
           location: JSON.stringify(location),
           timestamp: now.toString(),
           geohash,
           expiresAt: expiresAt.toString(),
-        },
-        tokens,
-      };
+        });
+        logger.info(LOG_CONTEXT, `Sent ${notifiedDeviceIds.length} of ${devices.length} notifications`);
 
-      try {
-        const response = await adminMessaging.sendEachForMulticast(notificationMessage);
-        logger.info('API:send-message', `Successfully sent ${response.successCount} notifications`);
+        // Record only the devices that were reached, so the periodic
+        // function retries the rest and does not notify anyone twice
+        await dataService.recordNotifications(messageId, notifiedDeviceIds);
 
-        if (response.failureCount > 0) {
-          logger.warn('API:send-message', `Failed to send ${response.failureCount} notifications`);
-        }
-
-        // Record notifications for devices that were successfully notified
-        // This prevents duplicate notifications in the periodic function
-        const recordPromises = devices.map((device) =>
-          dataService.recordNotification(messageId, device.deviceId)
-        );
-        await Promise.all(recordPromises);
-        logger.info('API:send-message', `Recorded ${devices.length} notifications`);
+        // Stop sending to tokens FCM has rejected for good
+        await dataService.removeDevices(deadDeviceIds);
       } catch (error) {
-        logger.error('API:send-message', 'Error sending notifications:', error);
+        logger.error(LOG_CONTEXT, 'Error sending notifications:', error);
       }
     } else if (devices.length > 0) {
-      logger.warn('API:send-message', 'Firebase Admin Messaging not initialized - notifications not sent');
+      logger.warn(LOG_CONTEXT, 'Firebase Admin Messaging not initialized - notifications not sent');
     }
 
+    // The number of nearby devices is deliberately not returned: it would let
+    // anyone measure how many people use the app around a chosen point
     return NextResponse.json({
       success: true,
       messageId,
-      notifiedDevices: devices.length,
     });
   } catch (error) {
-    logger.error('API:send-message', 'Error in send-message:', error);
+    logger.error(LOG_CONTEXT, 'Error in send-message:', error);
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

@@ -52,7 +52,7 @@ describe('ReportSheet', () => {
       renderSheet();
       fireEvent.click(screen.getByRole('button', { name: /send anonymous alert/i }));
       await waitFor(() => {
-        expect(mockOnSendMessage).toHaveBeenCalledWith('ICE', mockCurrentLocation);
+        expect(mockOnSendMessage).toHaveBeenCalledWith('ICE', mockCurrentLocation, null);
       });
     });
 
@@ -61,8 +61,18 @@ describe('ReportSheet', () => {
       fireEvent.click(screen.getByRole('radio', { name: /Army or National Guard/i }));
       fireEvent.click(screen.getByRole('button', { name: /send anonymous alert/i }));
       await waitFor(() => {
-        expect(mockOnSendMessage).toHaveBeenCalledWith('Army', mockCurrentLocation);
+        expect(mockOnSendMessage).toHaveBeenCalledWith('Army', mockCurrentLocation, null);
       });
+    });
+
+    it('should show the failure and stay open when sending fails', async () => {
+      mockOnSendMessage.mockRejectedValue(new Error('The alert could not be sent. Please try again.'));
+      renderSheet();
+      fireEvent.click(screen.getByRole('button', { name: /send anonymous alert/i }));
+      await waitFor(() => {
+        expect(screen.getByRole('alert')).toHaveTextContent(/could not be sent/i);
+      });
+      expect(screen.queryByText(/alert sent/i)).not.toBeInTheDocument();
     });
 
     it('should show a success state after sending', async () => {

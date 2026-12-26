@@ -31,8 +31,24 @@ export const STORAGE_KEYS = {
 export const SIGNIFICANT_LOCATION_CHANGE_MILES = 0.5; // Threshold for triggering location updates
 
 // Geohash precision settings
-export const GEOHASH_PRECISION_DEVICE = 7; // ~76m precision for device locations
+export const GEOHASH_PRECISION_MESSAGE = 7; // ~150m cells for reported sightings (public data)
+// Devices are stored only as a ~5km cell: enough to target a 5-mile radius,
+// and too coarse to place a user at an address.
+export const GEOHASH_PRECISION_DEVICE = 5;
 export const GEOHASH_PRECISION_AREA = 5; // ~5km precision for area grouping
+
+// Sighting coordinates are rounded to ~1m before they are stored
+export const COORDINATE_DECIMALS = 5;
+
+// Request and response bounds
+export const MAX_RADIUS_MILES = 25; // Largest radius a client may query
+export const MAX_MESSAGES_PER_RESPONSE = 500; // Newest messages win when an area has more
+export const MAX_REQUEST_BODY_BYTES = 4096; // A few short fields plus a verification token of up to 2048 characters
+export const MAX_DEVICES_PER_QUERY = 5000; // Per geohash range, bounds the cost of one sighting
+
+// Service limits
+export const FCM_MULTICAST_LIMIT = 500; // sendEachForMulticast rejects more tokens per call
+export const FIRESTORE_BATCH_LIMIT = 500; // Firestore rejects more writes per batch
 
 // Geolocation watch options (optimized for battery life)
 export const LOCATION_WATCH_OPTIONS: PositionOptions = {

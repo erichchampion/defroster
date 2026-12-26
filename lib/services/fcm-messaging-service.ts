@@ -122,8 +122,6 @@ export class FCMMessagingService implements IMessagingService {
     this.messageCallback = callback;
 
     onFCMMessage(this.messagingInstance, (payload) => {
-      console.log('Message received:', payload);
-
       if (payload.data) {
         try {
           // Safely parse JSON data with validation
@@ -160,6 +158,19 @@ export class FCMMessagingService implements IMessagingService {
 
   onTokenRefresh(callback: (token: string) => void): void {
     this.tokenRefreshCallback = callback;
+  }
+
+  /**
+   * Deletes this browser's push token, so FCM stops delivering to it
+   */
+  async deleteToken(): Promise<void> {
+    if (!this.messagingInstance) {
+      await this.initialize();
+    }
+
+    if (this.messagingInstance) {
+      await deleteToken(this.messagingInstance);
+    }
   }
 
   async refreshToken(): Promise<string | null> {

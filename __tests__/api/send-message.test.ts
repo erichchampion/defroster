@@ -4,9 +4,15 @@ const mockGetDevicesInRadius = jest.fn();
 const mockInitialize = jest.fn();
 
 // Create a mock data service instance
+const mockRecordNotifications = jest.fn();
+const mockRemoveDevices = jest.fn();
+const mockSendEachForMulticast = jest.fn();
+
 const mockDataService = {
   saveMessage: mockSaveMessage,
   getDevicesInRadius: mockGetDevicesInRadius,
+  recordNotifications: mockRecordNotifications,
+  removeDevices: mockRemoveDevices,
   initialize: mockInitialize,
 };
 
@@ -17,7 +23,7 @@ jest.mock('@/lib/services/data-service-singleton', () => ({
 }));
 
 jest.mock('@/lib/firebase/admin', () => ({
-  adminMessaging: null,
+  adminMessaging: { sendEachForMulticast: (...args: unknown[]) => mockSendEachForMulticast(...args) },
 }));
 
 jest.mock('geofire-common', () => ({
@@ -27,11 +33,14 @@ jest.mock('geofire-common', () => ({
 jest.mock('@/lib/middleware/rate-limit-upstash', () => ({
   checkAndApplyRateLimit: jest.fn(() => null), // Return null means no rate limit error
   RATE_LIMITS: {
-    SEND_MESSAGE: { maxRequests: 5, windowMs: 60000 },
-    REGISTER_DEVICE: { maxRequests: 3, windowMs: 60000 },
-    GET_MESSAGES: { maxRequests: 20, windowMs: 60000 },
-    CLEANUP: { maxRequests: 1, windowMs: 300000 },
+    SEND_MESSAGE: { name: 'send-message', maxRequests: 5, windowMs: 60000 },
   },
+}));
+
+const mockVerifyTurnstile = jest.fn();
+
+jest.mock('@/lib/middleware/turnstile', () => ({
+  verifyTurnstile: (...args: unknown[]) => mockVerifyTurnstile(...args),
 }));
 
 jest.mock('@/lib/middleware/auth', () => ({
@@ -84,6 +93,12 @@ describe('POST /api/send-message', () => {
     // Reset mock implementations
     mockSaveMessage.mockResolvedValue('message_123');
     mockGetDevicesInRadius.mockResolvedValue([]);
+    mockVerifyTurnstile.mockResolvedValue(null);
+    mockRecordNotifications.mockResolvedValue(undefined);
+    mockRemoveDevices.mockResolvedValue(undefined);
+    mockSendEachForMulticast.mockImplementation(async ({ tokens }: { tokens: string[] }) => ({
+      responses: tokens.map(() => ({ success: true })),
+    }));
   });
 
   describe('Validation', () => {
@@ -112,6 +127,76 @@ describe('POST /api/send-message', () => {
 
       expect(response.status).toBe(400);
       expect(data.error).toBe('Valid sighting type is required (ICE, Army, or Police)');
+    });
+  });
+
+  describe('Verification', () => {
+    it('should verify the token for the report action', async () => {
+      const request = createMockRequest({
+        sightingType: 'ICE',
+        location: { latitude: 37.7849, longitude: -122.4294 },
+        turnstileToken: 'token-from-widget',
+      });
+
+      await POST(request);
+
+      expect(mockVerifyTurnstile).toHaveBeenCalledWith(request, 'token-from-widget', 'report-sighting');
+    });
+
+    it('should not save or notify when verification fails', async () => {
+      mockVerifyTurnstile.mockResolvedValue({ status: 403, json: async () => ({ error: 'Verification failed' }) });
+
+      const response = await POST(createMockRequest({
+        sightingType: 'ICE',
+        location: { latitude: 37.7849, longitude: -122.4294 },
+      }));
+
+      expect(response.status).toBe(403);
+      expect(mockSaveMessage).not.toHaveBeenCalled();
+      expect(mockGetDevicesInRadius).not.toHaveBeenCalled();
+    });
+
+    it('should not spend a token on a malformed request', async () => {
+      await POST(createMockRequest({ sightingType: 'INVALID', location: { latitude: 1, longitude: 1 } }));
+
+      expect(mockVerifyTurnstile).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Sanitization', () => {
+    it('should store only the coordinates of the location', async () => {
+      const request = createMockRequest({
+        sightingType: 'ICE',
+        location: { latitude: 37.78491234567, longitude: -122.4294, note: 'x'.repeat(1000) },
+      });
+
+      await POST(request);
+
+      expect(mockSaveMessage.mock.calls[0][0].location).toEqual({
+        latitude: 37.78491,
+        longitude: -122.4294,
+      });
+    });
+
+    it('should reject a timestamp that is not a number', async () => {
+      const response = await POST(createMockRequest({
+        sightingType: 'ICE',
+        location: { latitude: 37.7849, longitude: -122.4294 },
+        timestamp: 'now',
+      }));
+
+      expect(response.status).toBe(400);
+    });
+
+    it('should reject an oversized body before reading it', async () => {
+      const request = createMockRequest({ sightingType: 'ICE' });
+      (request.headers as { get: (key: string) => string | null }).get = (key: string) =>
+        key === 'content-length' ? '1000000' : null;
+
+      const response = await POST(request);
+
+      expect(response.status).toBe(413);
+      expect(mockSaveMessage).not.toHaveBeenCalled();
     });
   });
 
@@ -168,7 +253,7 @@ describe('POST /api/send-message', () => {
       expect(mockGetDevicesInRadius).toHaveBeenCalledWith(location, 5);
     });
 
-    it('should return count of notified devices', async () => {
+    it('should not reveal how many devices are nearby', async () => {
       mockGetDevicesInRadius.mockResolvedValue([
         { deviceId: 'device1', token: 'token1', geohash: 'hash1', updatedAt: Date.now() },
         { deviceId: 'device2', token: 'token2', geohash: 'hash2', updatedAt: Date.now() },
@@ -182,7 +267,49 @@ describe('POST /api/send-message', () => {
       const response = await POST(request);
       const data = await response.json();
 
-      expect(data.notifiedDevices).toBe(2);
+      expect(data).toEqual({ success: true, messageId: 'message_123' });
+    });
+
+    it('should send to more devices than FCM accepts in one call', async () => {
+      const devices = Array.from({ length: 1201 }, (_, i) => ({
+        deviceId: `device${i}`,
+        token: `token${i}`,
+        geohash: 'hash',
+        updatedAt: Date.now(),
+      }));
+      mockGetDevicesInRadius.mockResolvedValue(devices);
+
+      await POST(createMockRequest({
+        sightingType: 'ICE',
+        location: { latitude: 37.7849, longitude: -122.4294 },
+      }));
+
+      const groupSizes = mockSendEachForMulticast.mock.calls.map(([message]) => message.tokens.length);
+      expect(groupSizes).toEqual([500, 500, 201]);
+      expect(mockRecordNotifications.mock.calls[0][1]).toHaveLength(1201);
+    });
+
+    it('should record only reached devices and remove dead tokens', async () => {
+      mockGetDevicesInRadius.mockResolvedValue([
+        { deviceId: 'reached', token: 'token1', geohash: 'hash', updatedAt: Date.now() },
+        { deviceId: 'dead', token: 'token2', geohash: 'hash', updatedAt: Date.now() },
+        { deviceId: 'retry', token: 'token3', geohash: 'hash', updatedAt: Date.now() },
+      ]);
+      mockSendEachForMulticast.mockResolvedValue({
+        responses: [
+          { success: true },
+          { success: false, error: { code: 'messaging/registration-token-not-registered' } },
+          { success: false, error: { code: 'messaging/internal-error' } },
+        ],
+      });
+
+      await POST(createMockRequest({
+        sightingType: 'ICE',
+        location: { latitude: 37.7849, longitude: -122.4294 },
+      }));
+
+      expect(mockRecordNotifications).toHaveBeenCalledWith('message_123', ['reached']);
+      expect(mockRemoveDevices).toHaveBeenCalledWith(['dead']);
     });
   });
 

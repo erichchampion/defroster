@@ -6,6 +6,8 @@
  * Rate limit configuration
  */
 export interface RateLimitConfig {
+  /** Names the limit, so each endpoint counts its own requests */
+  name: string;
   /** Maximum number of requests allowed in the time window */
   maxRequests: number;
   /** Time window in milliseconds */

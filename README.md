@@ -49,7 +49,7 @@ Defroster was created in response to the October 2, 2024 federal raid on a South
 
 ### Prerequisites
 
-- Node.js 20+ and npm
+- Node.js 22+ and npm
 - A Firebase account (free tier works)
 - Basic knowledge of Next.js and React
 
@@ -448,7 +448,8 @@ curl -H "Accept-Language: fr-FR" http://localhost:3000/
 
 #### 1. Privacy by Design
 - **No sender location tracking**: Only sighting location is stored
-- **Geohash precision**: 7 characters (~76m) balances utility and privacy
+- **Geohash precision**: sightings use 7 characters (~150m); devices are registered only as a 5-character cell (~5km), computed on the device, so the server never receives a subscriber's coordinates
+- **Erase my data**: the footer action removes the device registration from the server and clears everything stored on the device
 - **Device IDs**: UUID v4 instead of FCM tokens for anonymity
 - **No authentication**: Reduces data collection and barriers to use
 
@@ -519,7 +520,6 @@ defroster/
 │   │   └── i18n.ts
 │   ├── services/               # Service implementations
 │   │   ├── fcm-messaging-service.ts
-│   │   ├── firestore-data-service.ts
 │   │   └── indexeddb-storage-service.ts
 │   ├── types/                  # TypeScript types
 │   │   └── message.ts

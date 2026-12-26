@@ -382,20 +382,18 @@ describe('IndexedDBStorageService', () => {
       await initPromise;
     });
 
-    it('should clear all messages', async () => {
-      const clearRequest = { onsuccess: null, onerror: null };
-      mockObjectStore.clear.mockReturnValue(clearRequest);
-
+    it('should clear cached messages and the fetch history', async () => {
       const clearPromise = service.clearAll();
 
       setTimeout(() => {
-        if (clearRequest.onsuccess) {
-          clearRequest.onsuccess({});
+        if (mockTransaction.oncomplete) {
+          mockTransaction.oncomplete({});
         }
       }, 0);
 
       await expect(clearPromise).resolves.toBeUndefined();
-      expect(mockObjectStore.clear).toHaveBeenCalled();
+      expect(mockDB.transaction).toHaveBeenCalledWith(['messages', 'metadata'], 'readwrite');
+      expect(mockObjectStore.clear).toHaveBeenCalledTimes(2);
     });
   });
 

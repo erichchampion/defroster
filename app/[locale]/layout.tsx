@@ -1,26 +1,28 @@
-import { Bricolage_Grotesque, Public_Sans, Spline_Sans_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "../globals.css";
 import { ClientProviders } from "../ClientProviders";
 import type { Metadata, Viewport } from "next";
 import { locales, localeToLanguage, getTranslationsByLocale, type Locale } from "@/lib/i18n/i18n";
 import { notFound } from "next/navigation";
 
-const bricolage = Bricolage_Grotesque({
+// Fonts are served from app/fonts, so a build never depends on Google Fonts.
+// Each file is the Latin subset of the variable font and covers every weight used.
+const bricolage = localFont({
+  src: "../fonts/bricolage-grotesque-latin-wght-normal.woff2",
   variable: "--font-bricolage",
-  subsets: ["latin"],
-  weight: ["400", "600", "700", "800"],
+  weight: "200 800",
 });
 
-const publicSans = Public_Sans({
+const publicSans = localFont({
+  src: "../fonts/public-sans-latin-wght-normal.woff2",
   variable: "--font-public-sans",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
+  weight: "100 900",
 });
 
-const splineMono = Spline_Sans_Mono({
+const splineMono = localFont({
+  src: "../fonts/spline-sans-mono-latin-wght-normal.woff2",
   variable: "--font-spline-mono",
-  subsets: ["latin"],
-  weight: ["400", "600"],
+  weight: "300 700",
 });
 
 export async function generateStaticParams() {

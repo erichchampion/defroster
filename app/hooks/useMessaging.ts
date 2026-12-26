@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useServices } from '@/lib/contexts/ServicesContext';
 import { Message, GeoLocation } from '@/lib/types/message';
-import { STORAGE_KEYS, DEFAULT_RADIUS_MILES, GEOHASH_PRECISION_AREA } from '@/lib/constants/app';
+import { STORAGE_KEYS, DEFAULT_RADIUS_MILES, GEOHASH_PRECISION_AREA, GEOHASH_PRECISION_DEVICE } from '@/lib/constants/app';
 import { FCM_TOKEN_MAX_AGE_MS } from '@/lib/constants/time';
 import { getOrCreateDeviceId } from '@/lib/utils/device-id';
 import { saveFCMToken, removeFCMToken } from '@/lib/utils/fcm-token';
@@ -53,7 +53,7 @@ import { geohashForLocation } from 'geofire-common';
  *
  *   // Send a sighting report
  *   const handleReportSighting = async () => {
- *     await sendMessage('ICE', sightingLocation, myLocation);
+ *     await sendMessage('ICE', sightingLocation);
  *   };
  *
  *   // Load nearby sightings
@@ -67,6 +67,19 @@ import { geohashForLocation } from 'geofire-common';
  * }
  * ```
  */
+/**
+ * Builds the register-device request body.
+ * Only a coarse cell leaves the device: the server never receives the
+ * coordinates of someone who merely wants to be alerted.
+ */
+function buildRegistrationBody(token: string, deviceId: string | null, location: GeoLocation): string {
+  return JSON.stringify({
+    token,
+    deviceId,
+    geohash: geohashForLocation([location.latitude, location.longitude], GEOHASH_PRECISION_DEVICE),
+  });
+}
+
 export function useMessaging() {
   const { messagingService, storageService: localStorageService } = useServices();
   const [token, setToken] = useState<string | null>(null);
@@ -217,13 +230,12 @@ export function useMessaging() {
     }
 
     try {
-      console.log(`Registering device at location: ${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`);
       const response = await fetch('/api/register-device', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ token: tokenToUse, deviceId: deviceIdToUse, location }),
+        body: buildRegistrationBody(tokenToUse, deviceIdToUse, location),
       });
 
       if (!response.ok) {
@@ -253,14 +265,12 @@ export function useMessaging() {
       return false;
     }
 
-    console.log(`Updating device location to: ${newLocation.latitude.toFixed(4)}, ${newLocation.longitude.toFixed(4)}`);
     return registerDevice(newLocation, token, deviceId);
   }, [token, deviceId, registerDevice]);
 
   const sendMessage = useCallback(async (
     sightingType: 'ICE' | 'Army' | 'Police',
-    location: GeoLocation,
-    senderLocation: GeoLocation
+    location: GeoLocation
   ) => {
     try {
       const response = await fetch('/api/send-message', {
@@ -271,7 +281,6 @@ export function useMessaging() {
         body: JSON.stringify({
           sightingType,
           location,
-          senderLocation,
           timestamp: Date.now(),
         }),
       });
@@ -305,11 +314,6 @@ export function useMessaging() {
       // Get last fetch time for this area (for incremental queries)
       const lastFetchTime = await localStorageService.getLastFetchTime(geohash);
       const isIncrementalQuery = lastFetchTime > 0;
-
-      console.log(isIncrementalQuery
-        ? `Incremental query for area ${geohash.substring(0, 5)} since ${new Date(lastFetchTime).toISOString()}`
-        : `Initial query for area ${geohash.substring(0, 5)}`
-      );
 
       // Try to fetch from server
       const response = await fetch('/api/get-messages', {
@@ -441,7 +445,7 @@ export function useMessaging() {
               headers: {
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify({ token: newToken, deviceId, location }),
+              body: buildRegistrationBody(newToken, deviceId, location),
             });
 
             if (!response.ok) {

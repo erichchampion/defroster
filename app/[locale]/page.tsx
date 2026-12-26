@@ -164,7 +164,7 @@ export default function Home() {
   ) => {
     if (!location) return;
 
-    await sendMessage(sightingType, sightingLocation, location);
+    await sendMessage(sightingType, sightingLocation);
 
     // Refresh messages
     await getMessages(location);

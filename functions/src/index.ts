@@ -1,4 +1,7 @@
-import * as admin from 'firebase-admin';
+import { initializeApp } from 'firebase-admin/app';
+import { getFirestore, Timestamp, Firestore, DocumentReference } from 'firebase-admin/firestore';
+import { getMessaging } from 'firebase-admin/messaging';
+import { timingSafeEqual } from 'crypto';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onRequest } from 'firebase-functions/v2/https';
 import { geohashQueryBounds } from 'geofire-common';
@@ -12,11 +15,53 @@ import {
   DEVICES_COLLECTION,
   NOTIFICATIONS_COLLECTION,
   DEFAULT_RADIUS_MILES,
+  FCM_MULTICAST_LIMIT,
+  FIRESTORE_BATCH_LIMIT,
+  MAX_MESSAGES_PER_RUN,
+  MAX_DEVICES_PER_QUERY,
 } from './constants';
 import { logger } from './logger';
 
 // Initialize Firebase Admin
-admin.initializeApp();
+initializeApp();
+
+/** Error codes that mean a token will never work again */
+const DEAD_TOKEN_ERROR_CODES = new Set([
+  'messaging/registration-token-not-registered',
+  'messaging/invalid-registration-token',
+  'messaging/invalid-argument',
+]);
+
+function chunk<T>(items: readonly T[], size: number): T[][] {
+  const groups: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    groups.push(items.slice(i, i + size));
+  }
+  return groups;
+}
+
+/** Deletes documents in batches Firestore accepts. Returns the number deleted. */
+async function deleteInBatches(
+  db: Firestore,
+  refs: DocumentReference[]
+): Promise<number> {
+  for (const group of chunk(refs, FIRESTORE_BATCH_LIMIT)) {
+    const batch = db.batch();
+    group.forEach((ref) => batch.delete(ref));
+    await batch.commit();
+  }
+  return refs.length;
+}
+
+/** Compares two secrets without leaking where they differ */
+function secretsMatch(provided: string, expected: string): boolean {
+  const providedBuffer = Buffer.from(provided, 'utf-8');
+  const expectedBuffer = Buffer.from(expected, 'utf-8');
+  return (
+    providedBuffer.length === expectedBuffer.length &&
+    timingSafeEqual(providedBuffer, expectedBuffer)
+  );
+}
 
 /**
  * Scheduled function to send notifications to newly-in-range devices
@@ -26,9 +71,9 @@ export const sendPeriodicNotifications = onSchedule({
   schedule: 'every 15 minutes',
   timeZone: 'America/New_York',
 }, async (event) => {
-    const db = admin.firestore();
-    const messaging = admin.messaging();
-    const now = admin.firestore.Timestamp.now();
+    const db = getFirestore();
+    const messaging = getMessaging();
+    const now = Timestamp.now();
 
     try {
       logger.info('Function:sendPeriodicNotifications', 'Starting periodic notification job...');
@@ -36,7 +81,7 @@ export const sendPeriodicNotifications = onSchedule({
       // Only get messages from the last 30 minutes (notification window)
       // This prevents notification spam for older messages
       const nowMillis = Date.now();
-      const notificationWindowStart = admin.firestore.Timestamp.fromMillis(
+      const notificationWindowStart = Timestamp.fromMillis(
         nowMillis - NOTIFICATION_WINDOW_MS
       );
 
@@ -44,6 +89,7 @@ export const sendPeriodicNotifications = onSchedule({
         .collection(MESSAGES_COLLECTION)
         .where('timestamp', '>', notificationWindowStart)
         .where('expiresAt', '>', now)
+        .limit(MAX_MESSAGES_PER_RUN)
         .get();
 
       if (messagesSnapshot.empty) {
@@ -70,18 +116,22 @@ export const sendPeriodicNotifications = onSchedule({
           const q = db
             .collection(DEVICES_COLLECTION)
             .where('geohash', '>=', bound[0].substring(0, GEOHASH_PRECISION_DEVICE))
-            .where('geohash', '<=', bound[1].substring(0, GEOHASH_PRECISION_DEVICE) + '~');
+            .where('geohash', '<=', bound[1].substring(0, GEOHASH_PRECISION_DEVICE) + '~')
+            .limit(MAX_DEVICES_PER_QUERY);
           devicePromises.push(q.get());
         }
 
         const deviceSnapshots = await Promise.all(devicePromises);
         const devicesInRange: Array<{ deviceId: string; token: string }> = [];
+        const seenDeviceIds = new Set<string>();
 
-        // Filter devices by actual distance
+        // Devices are matched by geohash cell; they store no finer location
         for (const snap of deviceSnapshots) {
           for (const deviceDoc of snap.docs) {
             const deviceData = deviceDoc.data();
-            // For now, we just check geohash - actual distance filtering could be added
+            // Truncated geohash ranges can overlap, so a device may match twice
+            if (seenDeviceIds.has(deviceData.deviceId)) continue;
+            seenDeviceIds.add(deviceData.deviceId);
             devicesInRange.push({
               deviceId: deviceData.deviceId,
               token: deviceData.token,
@@ -115,47 +165,76 @@ export const sendPeriodicNotifications = onSchedule({
 
         logger.info('Function:sendPeriodicNotifications', `Sending notifications to ${devicesToNotify.length} devices for message ${messageId}`);
 
-        // Send notifications
-        const tokens = devicesToNotify.map((d) => d.token);
-        const notificationMessage = {
-          data: {
-            id: messageId,
-            sightingType: messageData.sightingType,
-            location: JSON.stringify(messageData.location),
-            timestamp: messageData.timestamp.toMillis().toString(),
-            geohash: messageData.geohash,
-            expiresAt: messageData.expiresAt.toMillis().toString(),
-          },
-          tokens,
+        // Several registrations can share one token; send to each token once
+        const deviceIdsByToken = new Map<string, string[]>();
+        for (const device of devicesToNotify) {
+          const ids = deviceIdsByToken.get(device.token);
+          if (ids) {
+            ids.push(device.deviceId);
+          } else {
+            deviceIdsByToken.set(device.token, [device.deviceId]);
+          }
+        }
+
+        const data = {
+          id: messageId,
+          sightingType: messageData.sightingType,
+          location: JSON.stringify(messageData.location),
+          timestamp: messageData.timestamp.toMillis().toString(),
+          geohash: messageData.geohash,
+          expiresAt: messageData.expiresAt.toMillis().toString(),
         };
 
-        try {
-          const response = await messaging.sendEachForMulticast(notificationMessage);
-          logger.info('Function:sendPeriodicNotifications', `Sent ${response.successCount} notifications, ${response.failureCount} failures`);
-          totalNotificationsSent += response.successCount;
+        const notifiedDeviceIds: string[] = [];
+        const deadDeviceIds: string[] = [];
 
-          // Record notifications
-          const batch = db.batch();
-          const notificationExpiry = admin.firestore.Timestamp.fromMillis(
+        // FCM accepts a limited number of tokens per call
+        for (const tokens of chunk([...deviceIdsByToken.keys()], FCM_MULTICAST_LIMIT)) {
+          try {
+            const response = await messaging.sendEachForMulticast({ data, tokens });
+            logger.info('Function:sendPeriodicNotifications', `Sent ${response.successCount} notifications, ${response.failureCount} failures`);
+            totalNotificationsSent += response.successCount;
+
+            response.responses.forEach((sendResponse, index) => {
+              const deviceIds = deviceIdsByToken.get(tokens[index]) ?? [];
+              if (sendResponse.success) {
+                notifiedDeviceIds.push(...deviceIds);
+              } else if (sendResponse.error && DEAD_TOKEN_ERROR_CODES.has(sendResponse.error.code)) {
+                deadDeviceIds.push(...deviceIds);
+              }
+            });
+          } catch (error) {
+            logger.error('Function:sendPeriodicNotifications', `Error sending notifications for message ${messageId}:`, error);
+          }
+        }
+
+        try {
+          // Record only the devices that were reached, so the rest are retried
+          const notificationExpiry = Timestamp.fromMillis(
             nowMillis + TWO_HOURS_MS
           );
 
-          devicesToNotify.forEach((device) => {
-            const notifRef = db
-              .collection(NOTIFICATIONS_COLLECTION)
-              .doc(`${messageId}_${device.deviceId}`);
-            batch.set(notifRef, {
-              messageId,
-              deviceId: device.deviceId,
-              sentAt: admin.firestore.Timestamp.now(),
-              expiresAt: notificationExpiry,
+          for (const group of chunk(notifiedDeviceIds, FIRESTORE_BATCH_LIMIT)) {
+            const batch = db.batch();
+            group.forEach((deviceId) => {
+              batch.set(db.collection(NOTIFICATIONS_COLLECTION).doc(`${messageId}_${deviceId}`), {
+                messageId,
+                deviceId,
+                sentAt: Timestamp.now(),
+                expiresAt: notificationExpiry,
+              });
             });
-          });
+            await batch.commit();
+          }
 
-          await batch.commit();
-          logger.info('Function:sendPeriodicNotifications', `Recorded ${devicesToNotify.length} notification records`);
+          // Stop sending to tokens FCM has rejected for good
+          await deleteInBatches(
+            db,
+            deadDeviceIds.map((deviceId) => db.collection(DEVICES_COLLECTION).doc(deviceId))
+          );
+          logger.info('Function:sendPeriodicNotifications', `Recorded ${notifiedDeviceIds.length} notification records, removed ${deadDeviceIds.length} dead devices`);
         } catch (error) {
-          logger.error('Function:sendPeriodicNotifications', `Error sending notifications for message ${messageId}:`, error);
+          logger.error('Function:sendPeriodicNotifications', `Error recording notifications for message ${messageId}:`, error);
         }
       }
 
@@ -170,8 +249,8 @@ export const cleanupExpiredMessages = onSchedule({
   schedule: 'every 15 minutes',
   timeZone: 'America/New_York',
 }, async (event) => {
-    const db = admin.firestore();
-    const now = admin.firestore.Timestamp.now();
+    const db = getFirestore();
+    const now = Timestamp.now();
 
     try {
       // Query for expired messages
@@ -185,21 +264,7 @@ export const cleanupExpiredMessages = onSchedule({
         return;
       }
 
-      // Delete messages in batches (Firestore max 500 writes per batch)
-      const batchSize = 500;
-      let deletedCount = 0;
-
-      for (let i = 0; i < snapshot.docs.length; i += batchSize) {
-        const batch = db.batch();
-        const batchDocs = snapshot.docs.slice(i, i + batchSize);
-
-        batchDocs.forEach((doc) => {
-          batch.delete(doc.ref);
-        });
-
-        await batch.commit();
-        deletedCount += batchDocs.length;
-      }
+      const deletedCount = await deleteInBatches(db, snapshot.docs.map((doc) => doc.ref));
 
       logger.info('Function:cleanupExpiredMessages', `Successfully deleted ${deletedCount} expired messages`);
     } catch (error) {
@@ -216,8 +281,8 @@ export const cleanupExpiredNotifications = onSchedule({
   schedule: 'every 1 hours',
   timeZone: 'America/New_York',
 }, async (event) => {
-    const db = admin.firestore();
-    const now = admin.firestore.Timestamp.now();
+    const db = getFirestore();
+    const now = Timestamp.now();
 
     try {
       // Query for expired notification records
@@ -231,21 +296,7 @@ export const cleanupExpiredNotifications = onSchedule({
         return;
       }
 
-      // Delete in batches
-      const batchSize = 500;
-      let deletedCount = 0;
-
-      for (let i = 0; i < snapshot.docs.length; i += batchSize) {
-        const batch = db.batch();
-        const batchDocs = snapshot.docs.slice(i, i + batchSize);
-
-        batchDocs.forEach((doc) => {
-          batch.delete(doc.ref);
-        });
-
-        await batch.commit();
-        deletedCount += batchDocs.length;
-      }
+      const deletedCount = await deleteInBatches(db, snapshot.docs.map((doc) => doc.ref));
 
       logger.info('Function:cleanupExpiredNotifications', `Successfully deleted ${deletedCount} expired notification records`);
     } catch (error) {
@@ -262,8 +313,8 @@ export const cleanupOldDevices = onSchedule({
   schedule: 'every day 02:00',
   timeZone: 'America/New_York',
 }, async (event) => {
-    const db = admin.firestore();
-    const sevenDaysAgo = admin.firestore.Timestamp.fromMillis(
+    const db = getFirestore();
+    const sevenDaysAgo = Timestamp.fromMillis(
       Date.now() - ONE_WEEK_MS
     );
 
@@ -279,21 +330,7 @@ export const cleanupOldDevices = onSchedule({
         return;
       }
 
-      // Delete devices in batches
-      const batchSize = 500;
-      let deletedCount = 0;
-
-      for (let i = 0; i < snapshot.docs.length; i += batchSize) {
-        const batch = db.batch();
-        const batchDocs = snapshot.docs.slice(i, i + batchSize);
-
-        batchDocs.forEach((doc) => {
-          batch.delete(doc.ref);
-        });
-
-        await batch.commit();
-        deletedCount += batchDocs.length;
-      }
+      const deletedCount = await deleteInBatches(db, snapshot.docs.map((doc) => doc.ref));
 
       logger.info('Function:cleanupOldDevices', `Successfully deleted ${deletedCount} old device registrations`);
     } catch (error) {
@@ -307,39 +344,25 @@ export const cleanupOldDevices = onSchedule({
  * Requires authentication
  */
 export const manualCleanup = onRequest(async (req, res) => {
-  // Verify authorization
+  // Verify authorization. Without a configured secret nothing is accepted.
   const authHeader = req.headers.authorization;
   const expectedToken = process.env.CLEANUP_SECRET;
 
-  if (!authHeader || authHeader !== `Bearer ${expectedToken}`) {
+  if (!expectedToken || !authHeader || !secretsMatch(authHeader, `Bearer ${expectedToken}`)) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
 
-  const db = admin.firestore();
-  const now = admin.firestore.Timestamp.now();
+  const db = getFirestore();
+  const now = Timestamp.now();
 
   try {
-    // Clean up expired messages
     const messagesSnapshot = await db
-      .collection('messages')
+      .collection(MESSAGES_COLLECTION)
       .where('expiresAt', '<=', now)
       .get();
 
-    const batchSize = 500;
-    let messagesDeleted = 0;
-
-    for (let i = 0; i < messagesSnapshot.docs.length; i += batchSize) {
-      const batch = db.batch();
-      const batchDocs = messagesSnapshot.docs.slice(i, i + batchSize);
-
-      batchDocs.forEach((doc) => {
-        batch.delete(doc.ref);
-      });
-
-      await batch.commit();
-      messagesDeleted += batchDocs.length;
-    }
+    const messagesDeleted = await deleteInBatches(db, messagesSnapshot.docs.map((doc) => doc.ref));
 
     res.status(200).json({
       success: true,

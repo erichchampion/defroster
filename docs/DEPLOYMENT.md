@@ -16,7 +16,7 @@ Defroster's production deployment includes:
 
 ## Prerequisites
 
-1. **Node.js 20+** and npm
+1. **Node.js 22+** and npm
 2. **Vercel Account** - https://vercel.com (free tier available)
 3. **Firebase Project** - https://console.firebase.google.com
    - Firestore database created
@@ -142,9 +142,18 @@ firebase deploy --only firestore:rules
 ```
 
 This deploys the `firestore.rules` file which enforces:
-- ✅ Messages: Public read, server-write only
+- ✅ Messages: No client access (read through the API only)
 - ✅ Devices: No client access (Admin SDK only)
 - ✅ Notifications: No client access
+
+The rules deny all client access: browsers reach Firestore only through the
+API routes. Changes to `firestore.rules` take effect only after this deploy.
+
+**Recommended: Firestore TTL policies.** In the Firebase console
+(Firestore → TTL), add a policy on the `expiresAt` field of the `messages`
+and `notifications` collections. Firestore then deletes expired documents by
+itself, and retention no longer depends on the cron job or the Cloud Functions
+running.
 
 ### Step 7: Deploy Firestore Indexes
 

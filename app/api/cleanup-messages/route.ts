@@ -6,7 +6,7 @@ import { logger } from '@/lib/utils/logger';
 
 const dataService = getDataService();
 
-export async function POST(request: NextRequest) {
+async function runCleanup(request: NextRequest) {
   // Apply cron secret authentication
   const authError = validateCronSecret(request);
   if (authError) return authError;
@@ -17,10 +17,12 @@ export async function POST(request: NextRequest) {
 
   try {
     const deletedCount = await dataService.deleteExpiredMessages();
+    const deletedNotificationCount = await dataService.deleteExpiredNotifications();
 
     return NextResponse.json({
       success: true,
       deletedCount,
+      deletedNotificationCount,
     });
   } catch (error) {
     logger.error('API:cleanup-messages', 'Error cleaning up messages:', error);
@@ -30,3 +32,7 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+// Vercel Cron calls its path with GET. POST stays for manual runs.
+export const GET = runCleanup;
+export const POST = runCleanup;

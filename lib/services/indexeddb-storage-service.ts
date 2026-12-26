@@ -265,22 +265,23 @@ export class IndexedDBStorageService implements ILocalStorageService {
     });
   }
 
+  /**
+   * Clears cached sightings and the record of which areas were fetched.
+   * The fetch record is cleared too because it shows where the device has been.
+   */
   async clearAll(): Promise<void> {
     await this.ensureInitialized();
 
     return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction([MESSAGES_STORE], 'readwrite');
-      const store = transaction.objectStore(MESSAGES_STORE);
-      const request = store.clear();
+      const transaction = this.db!.transaction([MESSAGES_STORE, METADATA_STORE], 'readwrite');
+      transaction.objectStore(MESSAGES_STORE).clear();
+      transaction.objectStore(METADATA_STORE).clear();
 
-      request.onsuccess = () => {
-        console.log('Cleared all messages from IndexedDB');
-        resolve();
-      };
+      transaction.oncomplete = () => resolve();
 
-      request.onerror = () => {
-        console.error('Failed to clear messages:', request.error);
-        reject(request.error);
+      transaction.onerror = () => {
+        console.error('Failed to clear local data:', transaction.error);
+        reject(transaction.error);
       };
     });
   }

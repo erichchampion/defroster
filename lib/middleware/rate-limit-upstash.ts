@@ -1,33 +1,47 @@
 /**
  * Distributed Rate Limiting using Upstash Redis
  *
- * Implements rate limiting that works across multiple serverless instances
- * by using Redis as a shared state store.
+ * Counters live in Redis so the limit holds across serverless instances.
+ * When Redis is not configured or a call fails, the in-memory limiter takes
+ * over: requests are then still limited per instance instead of not at all.
  */
 
 import { Redis } from '@upstash/redis';
 import { NextRequest, NextResponse } from 'next/server';
 import { RateLimitConfig, RateLimitResult } from '@/lib/types/rate-limit';
-import { RATE_LIMIT_KEY_PREFIX } from '@/lib/constants/redis';
-import { getClientIdentifier } from '@/lib/utils/client-identifier';
+import { buildRateLimitKey, checkRateLimitInMemory } from '@/lib/middleware/rate-limit-memory';
 
 /**
- * Singleton Redis client
+ * Increments the counter and sets its expiry in one atomic step, so a counter
+ * can never be left without an expiry (which would lock a client out for good).
+ * Returns the count and the remaining lifetime in milliseconds.
  */
+const INCREMENT_SCRIPT = `
+local count = redis.call('INCR', KEYS[1])
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl < 0 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {count, ttl}
+`;
+
 let redis: Redis | null = null;
+let warnedNotConfigured = false;
 
 /**
  * Gets or creates the Redis client
  * Returns null if Upstash Redis is not configured
  */
 function getRedisClient(): Redis | null {
-  // Check if Redis is configured
   if (!process.env.UPSTASH_REDIS_REST_URL || !process.env.UPSTASH_REDIS_REST_TOKEN) {
-    console.warn('⚠️  Upstash Redis not configured - rate limiting will be disabled');
+    if (!warnedNotConfigured) {
+      warnedNotConfigured = true;
+      console.warn('⚠️  Upstash Redis not configured - using per-instance in-memory rate limiting');
+    }
     return null;
   }
 
-  // Create client if it doesn't exist
   if (!redis) {
     redis = new Redis({
       url: process.env.UPSTASH_REDIS_REST_URL,
@@ -40,7 +54,6 @@ function getRedisClient(): Redis | null {
 
 /**
  * Checks if a request is within rate limits
- * Uses Redis INCR and EXPIRE for atomic rate limiting
  *
  * @param request - The incoming request
  * @param config - Rate limit configuration
@@ -48,65 +61,34 @@ function getRedisClient(): Redis | null {
  */
 export async function checkRateLimit(
   request: NextRequest,
-  config: RateLimitConfig = { maxRequests: 10, windowMs: 60000 }
+  config: RateLimitConfig
 ): Promise<RateLimitResult> {
-  const redis = getRedisClient();
+  const client = getRedisClient();
 
-  // If Redis is not configured, allow all requests but warn
-  if (!redis) {
-    return {
-      allowed: true,
-      remaining: config.maxRequests,
-      resetTime: Date.now() + config.windowMs,
-    };
+  if (!client) {
+    return checkRateLimitInMemory(request, config);
   }
 
-  // Get client identifier and create Redis key
-  const clientId = getClientIdentifier(request);
-  const key = `${RATE_LIMIT_KEY_PREFIX}${clientId}`;
-  const windowSeconds = Math.ceil(config.windowMs / 1000);
-
   try {
-    // Atomically increment the counter
-    const count = await redis.incr(key);
-
-    // Set expiration on first request
-    if (count === 1) {
-      await redis.expire(key, windowSeconds);
-    }
-
-    // Get TTL to calculate reset time
-    const ttl = await redis.ttl(key);
-    const resetTime = Date.now() + (ttl * 1000);
-
-    // Check if limit exceeded
-    if (count > config.maxRequests) {
-      return {
-        allowed: false,
-        remaining: 0,
-        resetTime,
-      };
-    }
+    const [count, ttlMs] = (await client.eval(
+      INCREMENT_SCRIPT,
+      [buildRateLimitKey(request, config)],
+      [config.windowMs.toString()]
+    )) as [number, number];
 
     return {
-      allowed: true,
-      remaining: config.maxRequests - count,
-      resetTime,
+      allowed: count <= config.maxRequests,
+      remaining: Math.max(0, config.maxRequests - count),
+      resetTime: Date.now() + ttlMs,
     };
   } catch (error) {
-    // On Redis errors, log and allow request (fail open)
-    console.error('Rate limit check failed:', error);
-    return {
-      allowed: true,
-      remaining: config.maxRequests,
-      resetTime: Date.now() + config.windowMs,
-    };
+    console.error('Redis rate limit check failed, using in-memory limiter:', error);
+    return checkRateLimitInMemory(request, config);
   }
 }
 
 /**
- * Async version that checks rate limits and returns appropriate response
- * Use this in your API routes
+ * Checks rate limits and returns a 429 response when the limit is exceeded
  *
  * @param request - The incoming request
  * @param config - Rate limit configuration
@@ -119,7 +101,7 @@ export async function checkAndApplyRateLimit(
   const result = await checkRateLimit(request, config);
 
   if (!result.allowed) {
-    const retryAfterSeconds = Math.ceil((result.resetTime - Date.now()) / 1000);
+    const retryAfterSeconds = Math.max(1, Math.ceil((result.resetTime - Date.now()) / 1000));
 
     return NextResponse.json(
       {

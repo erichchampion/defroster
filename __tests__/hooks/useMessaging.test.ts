@@ -214,7 +214,9 @@ describe('useMessaging', () => {
       const bodyData = JSON.parse(fetchCall.body);
       expect(bodyData.token).toBe('mock_fcm_token');
       expect(bodyData.deviceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
-      expect(bodyData.location).toEqual({ latitude: 37.7749, longitude: -122.4194 });
+      // Only a coarse cell leaves the device, never the coordinates
+      expect(bodyData.geohash).toBe('9q8yy');
+      expect(bodyData.location).toBeUndefined();
     });
 
     it('should skip registration without token', async () => {
@@ -270,8 +272,7 @@ describe('useMessaging', () => {
       await act(async () => {
         response = await result.current.sendMessage(
           'ICE',
-          { latitude: 37.7849, longitude: -122.4294 },
-          { latitude: 37.7749, longitude: -122.4194 }
+          { latitude: 37.7849, longitude: -122.4294 }
         );
       });
 
@@ -296,8 +297,7 @@ describe('useMessaging', () => {
       await act(async () => {
         await result.current.sendMessage(
           'Army',
-          { latitude: 37.7849, longitude: -122.4294 },
-          { latitude: 37.7749, longitude: -122.4194 }
+          { latitude: 37.7849, longitude: -122.4294 }
         );
       });
 
@@ -317,8 +317,7 @@ describe('useMessaging', () => {
       await act(async () => {
         await result.current.sendMessage(
           'Police',
-          { latitude: 37.7849, longitude: -122.4294 },
-          { latitude: 37.7749, longitude: -122.4194 }
+          { latitude: 37.7849, longitude: -122.4294 }
         );
       });
 
@@ -338,8 +337,7 @@ describe('useMessaging', () => {
       await act(async () => {
         response = await result.current.sendMessage(
           'ICE',
-          { latitude: 37.7849, longitude: -122.4294 },
-          { latitude: 37.7749, longitude: -122.4194 }
+          { latitude: 37.7849, longitude: -122.4294 }
         );
       });
 
@@ -699,7 +697,8 @@ describe('useMessaging', () => {
       const bodyData = JSON.parse(lastCall[1].body);
       expect(bodyData.token).toBe('new_mock_token');
       expect(bodyData.deviceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
-      expect(bodyData.location).toEqual(location);
+      expect(bodyData.geohash).toBe('9q8yy');
+      expect(bodyData.location).toBeUndefined();
     });
   });
 

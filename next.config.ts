@@ -1,5 +1,31 @@
 import type { NextConfig } from "next";
 
+const isDevelopment = process.env.NODE_ENV === 'development';
+const isVercelPreview = process.env.VERCEL_ENV === 'preview';
+
+// Next.js emits inline bootstrap scripts on statically rendered pages, which
+// need 'unsafe-inline' unless every page is rendered per request with a nonce.
+// 'unsafe-eval' is only needed by the development server, and the Vercel
+// toolbar only exists on preview deployments.
+const scriptSources = [
+  "'self'",
+  "'unsafe-inline'",
+  ...(isDevelopment ? ["'unsafe-eval'"] : []),
+  'https://www.gstatic.com',
+  ...(isVercelPreview ? ['https://vercel.live'] : []),
+];
+
+// The API is same-origin. CORS headers are only sent for the configured site,
+// never as a wildcard.
+const apiCorsHeaders = process.env.NEXT_PUBLIC_BASE_URL
+  ? [
+      { key: 'Access-Control-Allow-Origin', value: process.env.NEXT_PUBLIC_BASE_URL },
+      { key: 'Access-Control-Allow-Methods', value: 'POST, OPTIONS' },
+      { key: 'Access-Control-Allow-Headers', value: 'Content-Type, Authorization' },
+      { key: 'Access-Control-Max-Age', value: '86400' },
+    ]
+  : [];
+
 const nextConfig: NextConfig = {
   /* config options here */
   webpack: (config, { isServer }) => {
@@ -38,10 +64,6 @@ const nextConfig: NextConfig = {
             value: 'nosniff',
           },
           {
-            key: 'X-XSS-Protection',
-            value: '1; mode=block',
-          },
-          {
             key: 'Referrer-Policy',
             value: 'strict-origin-when-cross-origin',
           },
@@ -53,8 +75,8 @@ const nextConfig: NextConfig = {
             key: 'Content-Security-Policy',
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://cdnjs.cloudflare.com https://unpkg.com https://vercel.live",
-              "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://unpkg.com",
+              `script-src ${scriptSources.join(' ')}`,
+              "style-src 'self' 'unsafe-inline'",
               "img-src 'self' data: https: blob:",
               "font-src 'self' data:",
               "connect-src 'self' https://*.firebaseio.com https://*.googleapis.com https://fcm.googleapis.com wss://*.firebaseio.com https://basemaps.cartocdn.com https://*.basemaps.cartocdn.com",
@@ -62,33 +84,14 @@ const nextConfig: NextConfig = {
               "frame-ancestors 'none'",
               "base-uri 'self'",
               "form-action 'self'",
+              "object-src 'none'",
             ].join('; '),
           },
         ],
       },
-      {
-        // API-specific headers
-        source: '/api/:path*',
-        headers: [
-          {
-            key: 'Access-Control-Allow-Origin',
-            value: process.env.NEXT_PUBLIC_BASE_URL ||
-                   (process.env.NODE_ENV === 'production' ? 'https://preview.defroster.us' : '*'),
-          },
-          {
-            key: 'Access-Control-Allow-Methods',
-            value: 'POST, OPTIONS',
-          },
-          {
-            key: 'Access-Control-Allow-Headers',
-            value: 'Content-Type, Authorization',
-          },
-          {
-            key: 'Access-Control-Max-Age',
-            value: '86400',
-          },
-        ],
-      },
+      ...(apiCorsHeaders.length > 0
+        ? [{ source: '/api/:path*', headers: apiCorsHeaders }]
+        : []),
     ];
   },
 };

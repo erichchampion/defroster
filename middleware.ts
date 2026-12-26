@@ -4,6 +4,13 @@ import type { NextRequest } from 'next/server';
 const locales = ['en-us', 'es-us'];
 const defaultLocale = 'en-us';
 
+const LOCALE_COOKIE_OPTIONS = {
+  maxAge: 60 * 60 * 24 * 365, // 1 year
+  path: '/',
+  sameSite: 'lax',
+  secure: process.env.NODE_ENV === 'production',
+} as const;
+
 function getLocale(request: NextRequest): string {
   // Check if there's a stored preference in cookies
   const localeCookie = request.cookies.get('NEXT_LOCALE')?.value;
@@ -68,10 +75,7 @@ export function middleware(request: NextRequest) {
 
     const response = NextResponse.redirect(url);
     // Set cookie to remember the locale preference
-    response.cookies.set('NEXT_LOCALE', locale, {
-      maxAge: 60 * 60 * 24 * 365, // 1 year
-      path: '/',
-    });
+    response.cookies.set('NEXT_LOCALE', locale, LOCALE_COOKIE_OPTIONS);
 
     return response;
   }
@@ -82,10 +86,7 @@ export function middleware(request: NextRequest) {
   url.pathname = `/${locale}${pathname}`;
 
   const response = NextResponse.redirect(url);
-  response.cookies.set('NEXT_LOCALE', locale, {
-    maxAge: 60 * 60 * 24 * 365,
-    path: '/',
-  });
+  response.cookies.set('NEXT_LOCALE', locale, LOCALE_COOKIE_OPTIONS);
 
   return response;
 }

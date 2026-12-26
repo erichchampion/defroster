@@ -174,7 +174,10 @@
   "footer": {
     "privacy": "No accounts · No tracking · Open source",
     "open": "Open source on GitHub",
-    "disclaimer": "Defroster is a community tool for safety information. It is not legal advice."
+    "disclaimer": "Defroster is a community tool for safety information. It is not legal advice.",
+    "erase": "Erase my data",
+    "eraseConfirm": "This removes your saved location, cached sightings and alert registration from this device and from our server. Continue?",
+    "eraseFailed": "Your data could not be fully erased. Check your connection and try again."
   },
   "locationPermission": {
     "heading": "Location Permission Required",

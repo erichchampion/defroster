@@ -169,18 +169,26 @@ This deploys the `firestore.rules` file which enforces:
 The rules deny all client access: browsers reach Firestore only through the
 API routes. Changes to `firestore.rules` take effect only after this deploy.
 
-**Recommended: Firestore TTL policies.** In the Firebase console
-(Firestore → TTL), add a policy on the `expiresAt` field of the `messages`
-and `notifications` collections. Firestore then deletes expired documents by
-itself, and retention no longer depends on the cron job or the Cloud Functions
-running.
-
 ### Step 7: Deploy Firestore Indexes
 
 Create composite indexes for efficient queries:
 
 ```bash
 firebase deploy --only firestore:indexes
+```
+
+This also turns on Firestore TTL policies: `firestore.indexes.json` marks the
+`expiresAt` field of `messages` and `notifications` with `"ttl": true`.
+Firestore then deletes expired documents by itself, usually within 24 hours of
+expiry, so retention no longer depends on the cron job or the Cloud Functions
+running. The API still filters out expired documents that have not been
+deleted yet.
+
+The same can be done without the Firebase CLI:
+
+```bash
+gcloud firestore fields ttls update expiresAt --collection-group=messages --enable-ttl
+gcloud firestore fields ttls update expiresAt --collection-group=notifications --enable-ttl
 ```
 
 **Note**: Index creation can take 5-10 minutes. Monitor progress in Firebase Console.
